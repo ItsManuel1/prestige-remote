@@ -127,7 +127,7 @@
       <label for="aiModel">Model</label>
       <input type="text" id="aiModel" placeholder="gpt-4o-mini" autocapitalize="off" style="width:100%">
       <div class="row"><button class="primary" id="aiSave" style="flex:1">Connect</button><button id="aiClear">Remove</button></div>
-      <p class="muted">The key goes once through the ntfy.sh relay to your TV and is kept only on the TV. The TV itself must reach the service: from Iran, AvalAI and GapGPT work without a VPN.</p>
+      <p class="muted">The key goes once through Prestige's relay to your TV and is kept only on the TV. The TV itself must reach the service: from Iran, AvalAI and GapGPT work without a VPN.</p>
     </details>
   </section>
 
@@ -207,7 +207,7 @@
 
   <details class="card">
     <summary>About & privacy</summary>
-    <p class="muted">Commands travel through the free public relay ntfy.sh, addressed by the secret code from your TV's QR code. Anyone with that code could control Prestige; create a new code on the TV (Settings › Phone remote) to revoke it. Links you send pass through the relay.</p>
+    <p class="muted">Commands travel through Prestige's own relay, which keeps nothing, addressed by the secret code from your TV's QR code. Anyone with that code could control Prestige; create a new code on the TV (Settings › Phone remote) to revoke it. Links you send pass through the relay.</p>
     <p class="muted">Works while Prestige is open on the TV. To switch the TV on or off, use Samsung's SmartThings app. Tip: add this page to your home screen; on Android you can then share links straight to it.</p>
     <p><button id="forget">Unpair this phone</button></p>
   </details>
@@ -215,10 +215,12 @@
 
 <div class="toast" id="toast"></div>
 
+<script>window.Prestige = {};</script>
+<script src="relay.js"></script>
 <script>
 (function () {
   'use strict';
-  var RELAY = 'ntfy.sh', PREFIX = 'prestige';
+  var PREFIX = 'prestige', relay = window.Prestige.relay;   // relay.js: a copy of Prestige's js/relay.js
   var $ = function (id) { return document.getElementById(id); };
 
   // ---- pairing: the secret comes in the URL fragment (never sent to any server)
@@ -245,12 +247,11 @@
   function send(cmd) {
     cmd.v = 1;
     if (navigator.vibrate) { navigator.vibrate(12); }
-    return fetch('https://' + RELAY + '/' + cmdTopic, { method: 'POST', body: JSON.stringify(cmd), headers: { 'Cache': 'no' } })
-      .then(function (r) {
-        if (r.status === 429) { toast('Too many presses — wait a few seconds', true); return false; }
-        if (!r.ok) { toast('Relay error ' + r.status, true); return false; }
-        return true;
-      }, function () { toast('No internet connection on this phone', true); return false; });
+    return relay.post(cmdTopic, JSON.stringify(cmd)).then(function (status) {
+      if (status === 200) { return true; }
+      toast(status === 429 ? 'Too many presses — wait a few seconds' : status ? 'Relay error ' + status : 'The relay does not answer — check this phone\'s internet', true);
+      return false;
+    });
   }
 
   document.querySelectorAll('[data-cmd]').forEach(function (b) {
@@ -562,7 +563,7 @@
   }
   function connect() {
     setConn('wait', 'Connecting…');
-    ws = new WebSocket('wss://' + RELAY + '/' + tvTopic + '/ws');
+    ws = relay.listen(tvTopic);
     ws.onmessage = function (ev) {
       var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (msg.event === 'open') {
@@ -587,8 +588,15 @@
     };
     ws.onclose = function () { setConn('bad', 'Reconnecting…'); setTimeout(connect, Math.min(30000, 1500 * Math.pow(2, retry++))); };
   }
+  var hiddenAt = 0;
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && ws && ws.readyState === 1) { send({ type: 'hello' }); }
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (!ws || ws.readyState !== 1) { return; }
+    if (Date.now() - hiddenAt < 15000) { send({ type: 'hello' }); return; }
+    // The phone slept: its connection is most likely dead, and a new one is quicker than finding out.
+    ws.onclose = null;
+    ws.close();
+    connect();
   });
   connect();
 
